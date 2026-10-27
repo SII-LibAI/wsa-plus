@@ -400,6 +400,8 @@ class WSALargeBaseLerobotDatasetV3(Dataset):
         past_action_size: int = 0,
         obs_size: int = 1,
         past_obs_size: int = 0,
+        rgb_history_frames: int = 0,
+        rgb_history_stride: int = 4,
         val_set_proportion: float = 0.05,
         is_training_set: bool = False,
         seed: int = 42,
@@ -422,11 +424,14 @@ class WSALargeBaseLerobotDatasetV3(Dataset):
         if action_size != obs_size - 1:
             raise ValueError("In this dataset, action_size should be obs_size - 1")
 
+        if rgb_history_frames < 0 or rgb_history_frames % 4 or rgb_history_stride < 1:
+            raise ValueError("RGB history needs a nonnegative multiple of 4 frames and a positive stride.")
         self.dataset_dirs = dataset_dirs
         self.shape_meta = shape_meta
         self.action_size = action_size
         self.past_action_size = past_action_size
         self.obs_size = obs_size
+        self.rgb_history_frames = rgb_history_frames
         self.processor: BaseProcessor | None = None
         self.is_training_set = is_training_set
         self.pretrain_multi_embodiment = bool(pretrain_multi_embodiment)
@@ -466,13 +471,18 @@ class WSALargeBaseLerobotDatasetV3(Dataset):
                     global_sample_stride=global_sample_stride,
                     obs_size=obs_size,
                     action_size=action_size,
+                    rgb_history_frames=rgb_history_frames,
+                    rgb_history_stride=rgb_history_stride,
                 )
         else:
             for meta in self.image_meta:
                 key = meta["key"]
                 meta["lerobot_key"] = f"observation.images.{key}" if key != "default" else "observation.images"
+                image_steps = [
+                    -i * rgb_history_stride for i in range(rgb_history_frames, 0, -1)
+                ] + list(range(obs_size))
                 delta_timestamps[meta["lerobot_key"]] = [
-                    (t * global_sample_stride) / fps for t in range(-past_obs_size, -past_obs_size + obs_size)
+                    (t * global_sample_stride) / fps for t in image_steps
                 ]
             for meta in self.state_meta:
                 key = meta["key"]
@@ -703,12 +713,18 @@ class WSALargeBaseLerobotDatasetV3(Dataset):
         global_sample_stride: int,
         obs_size: int,
         action_size: int,
+        rgb_history_frames: int = 0,
+        rgb_history_stride: int = 4,
     ) -> dict[str, list[float]]:
         obs_times = [(t * global_sample_stride) / fps for t in range(obs_size)]
         action_times = [(t * global_sample_stride) / fps for t in range(action_size)]
         delta_timestamps = {}
+        image_times = [
+            (-i * rgb_history_stride * global_sample_stride) / fps
+            for i in range(rgb_history_frames, 0, -1)
+        ] + obs_times
         for key in adapter["canonical_to_source"].values():
-            delta_timestamps[key] = obs_times
+            delta_timestamps[key] = image_times
         for key in adapter["state_keys"]:
             delta_timestamps[key] = obs_times
         if adapter["has_action"]:
@@ -1011,7 +1027,7 @@ class WSALargeBaseLerobotDatasetV3(Dataset):
         image_is_pad = self._combined_padding_mask(
             lerobot_sample,
             list(adapter["canonical_to_source"].values()),
-            self.obs_size,
+            self.obs_size + self.rgb_history_frames,
         )
 
         return {
@@ -1223,6 +1239,8 @@ class WSALargeRobotVideoDatasetV3(Dataset):
         dataset_dirs: list[str],
         shape_meta: dict[str, Any],
         num_frames: int = 33,
+        rgb_history_frames: int = 0,
+        rgb_history_stride: int = 4,
         video_size: tuple[int, int] = (224, 448),
         standardize_video_size_by_cameras: bool = True,
         camera_key: str | None = None,
@@ -1257,6 +1275,8 @@ class WSALargeRobotVideoDatasetV3(Dataset):
             dataset_dirs=dataset_dirs,
             shape_meta=shape_meta,
             obs_size=num_frames,
+            rgb_history_frames=rgb_history_frames,
+            rgb_history_stride=rgb_history_stride,
             action_size=num_frames - 1,
             val_set_proportion=val_set_proportion,
             is_training_set=is_training_set,
@@ -1273,6 +1293,7 @@ class WSALargeRobotVideoDatasetV3(Dataset):
             post_image_transforms=image_transforms,
         )
         self.clip_num_frames = num_frames
+        self.rgb_history_frames = rgb_history_frames
         self.action_video_freq_ratio = action_video_freq_ratio
         if (num_frames - 1) % self.action_video_freq_ratio != 0:
             raise ValueError(
@@ -1283,7 +1304,9 @@ class WSALargeRobotVideoDatasetV3(Dataset):
                 "video frames must be divisible by 4 for tokenization, "
                 f"got {(num_frames - 1) // self.action_video_freq_ratio}"
             )
-        self.video_sample_indices = list(range(0, num_frames, self.action_video_freq_ratio))
+        self.video_sample_indices = list(range(rgb_history_frames)) + [
+            rgb_history_frames + i for i in range(0, num_frames, self.action_video_freq_ratio)
+        ]
         self.camera_key = camera_key
         self.lerobot_dataset._set_return_images(True)
 
@@ -1456,7 +1479,7 @@ class WSALargeRobotVideoDatasetV3(Dataset):
             action_is_pad = sample["action_is_pad"]
             image_is_pad = sample["image_is_pad"]
             proprio_is_pad = sample["proprio_is_pad"]
-            has_pad = bool(action_is_pad.any().item()) or bool(image_is_pad.any().item()) or bool(proprio_is_pad.any().item())
+            has_pad = bool(action_is_pad.any().item()) or bool(image_is_pad[self.rgb_history_frames:].any().item()) or bool(proprio_is_pad.any().item())
             if not has_pad or attempt >= self.max_padding_retry:
                 break
             sample_idx = np.random.randint(len(self.lerobot_dataset))
@@ -1517,7 +1540,7 @@ class WSALargeRobotVideoDatasetV3(Dataset):
         proprio = sample["proprio"][:-1, :]
         if video.shape[1] <= 1:
             raise ValueError(f"`video` must have at least 2 frames, got shape {tuple(video.shape)}")
-        if action.shape[0] % (video.shape[1] - 1) != 0:
+        if action.shape[0] % (video.shape[1] - self.rgb_history_frames - 1) != 0:
             raise ValueError(
                 f"`action` horizon must be divisible by `video` transitions, got {action.shape[0]} and {video.shape[1] - 1}"
             )
@@ -1527,6 +1550,7 @@ class WSALargeRobotVideoDatasetV3(Dataset):
         instruction = DEFAULT_PROMPT.format(task=task)
         data = {
             "video": video,
+            "rgb_history_frames": self.rgb_history_frames,
             "action": action,
             "proprio": proprio,
             "prompt": instruction,
@@ -1709,7 +1733,7 @@ def build_wsa_large_processor(
 
     return WSALargeProcessor(
         shape_meta=cfg.shape_meta,
-        num_obs_steps=cfg.num_frames,
+        num_obs_steps=cfg.num_frames + cfg.rgb_history_frames,
         num_output_cameras=num_output_cameras,
         action_output_dim=action_output_dim,
         proprio_output_dim=proprio_output_dim,
@@ -1752,6 +1776,8 @@ def build_wsa_large_dataset(
         dataset_dirs=dataset_dirs,
         shape_meta=cfg.shape_meta,
         num_frames=cfg.num_frames,
+        rgb_history_frames=cfg.rgb_history_frames,
+        rgb_history_stride=cfg.rgb_history_stride,
         video_size=cfg.video_size,
         standardize_video_size_by_cameras=cfg.standardize_video_size_by_cameras,
         camera_key=cfg.camera_key,

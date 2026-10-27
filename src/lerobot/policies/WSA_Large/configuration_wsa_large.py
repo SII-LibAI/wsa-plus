@@ -143,6 +143,8 @@ class WSALargeDatasetConfig(DatasetConfig):
     state_shapes: list[int] = field(default_factory=lambda: [8])
 
     num_frames: int = 33
+    rgb_history_frames: int = 0
+    rgb_history_stride: int = 4
     global_sample_stride: int = 1
     action_video_freq_ratio: int = 4
     video_size: tuple[int, int] = (224, 448)
@@ -177,6 +179,10 @@ class WSALargeDatasetConfig(DatasetConfig):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.rgb_history_frames < 0 or self.rgb_history_frames % 4:
+            raise ValueError("rgb_history_frames must be a nonnegative multiple of 4 (excluding current RGB).")
+        if self.rgb_history_stride < 1:
+            raise ValueError("rgb_history_stride must be positive.")
         if len(self.dataset_dirs) == 0 and self.repo_id_file is None:
             raise ValueError(
                 "WSA_Large dataset needs either `dataset.dataset_dirs` or `dataset.repo_id_file` "
@@ -272,6 +278,8 @@ class WSALargeConfig(PreTrainedConfig):
     action_dim: int = 24
     proprio_dim: int = 24
     action_horizon: int = 32
+    rgb_history_frames: int = 0
+    rgb_history_stride: int = 4
     n_action_steps: int = 1
     num_inference_steps: int = 10
 
@@ -336,6 +344,10 @@ class WSALargeConfig(PreTrainedConfig):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        if self.rgb_history_frames < 0 or self.rgb_history_frames % 4:
+            raise ValueError("rgb_history_frames must be a nonnegative multiple of 4 (excluding current RGB).")
+        if self.rgb_history_stride < 1:
+            raise ValueError("rgb_history_stride must be positive.")
         variant_aliases = {
             "wsa_large": "wsa_large",
             "wsa_large_joint": "wsa_large_joint",
@@ -354,6 +366,8 @@ class WSALargeConfig(PreTrainedConfig):
                 f"Unsupported WSA_Large variant '{self.variant}'. "
                 "Expected one of: wsa_large, wsa_large_joint."
             )
+        if self.rgb_history_frames and self.variant != "wsa_large":
+            raise ValueError("RGB history currently supports variant=wsa_large only.")
         if self.video_dit_config is None:
             self.video_dit_config = _default_video_dit_config(self.action_dim)
         else:

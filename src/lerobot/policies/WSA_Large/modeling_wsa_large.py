@@ -74,6 +74,7 @@ class WSALargePolicy(PreTrainedPolicy):
             tokenizer_max_len=config.tokenizer_max_len,
             load_text_encoder=config.load_text_encoder,
             proprio_dim=config.proprio_dim,
+            rgb_history_frames=config.rgb_history_frames,
             redirect_common_files=config.redirect_common_files,
             video_dit_config=config.video_dit_config,
             action_dit_config=config.action_dit_config,
@@ -620,6 +621,9 @@ class WSALargePolicy(PreTrainedPolicy):
 
     def _prepare_training_sample(self, batch: dict[str, Any]) -> dict[str, Any]:
         sample = dict(batch)
+        history_frames = sample.get("rgb_history_frames", 0)
+        if not bool(torch.as_tensor(history_frames).eq(self.config.rgb_history_frames).all()):
+            raise ValueError("Dataset and policy rgb_history_frames must match.")
         if "context" in sample and "context_mask" in sample:
             return sample
         prompts = sample.get("prompt")
@@ -681,22 +685,24 @@ class WSALargePolicy(PreTrainedPolicy):
             return prompts, None, None
         return prompts[index], None, None
 
-    @staticmethod
-    def _resolve_input_image(batch: dict[str, Any]) -> Tensor:
+    def _resolve_input_image(self, batch: dict[str, Any]) -> Tensor:
         if "input_image" in batch:
             image = batch["input_image"]
         elif "video" in batch:
             video = batch["video"]
             if video.ndim != 5:
                 raise ValueError(f"`video` must be [B,3,T,H,W] for inference, got {tuple(video.shape)}")
-            image = video[:, :, 0, :, :]
+            image = video[:, :, : self.config.rgb_history_frames + 1, :, :]
         else:
             raise ValueError("WSA_Large inference expects `input_image` or `video` in the batch.")
         if image.ndim == 3:
             image = image.unsqueeze(0)
-        if image.ndim != 4:
-            raise ValueError(f"`input_image` must be [B,3,H,W], got {tuple(image.shape)}")
-        return image
+        if image.ndim == 4:
+            image = image.unsqueeze(2)
+        expected_frames = self.config.rgb_history_frames + 1
+        if image.ndim != 5 or image.shape[1] != 3 or image.shape[2] != expected_frames:
+            raise ValueError(f"`input_image` must be [B,3,{expected_frames},H,W], got {tuple(image.shape)}")
+        return image if self.config.rgb_history_frames else image[:, :, 0]
 
     @staticmethod
     def _resolve_proprio(batch: dict[str, Any], index: int) -> Tensor | None:

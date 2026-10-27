@@ -33,6 +33,7 @@ class WSALarge(torch.nn.Module):
         tokenizer=None,
         text_dim: Optional[int] = None,
         proprio_dim: Optional[int] = None,
+        rgb_history_frames: int = 0,
         device: str = "cpu",
         torch_dtype: torch.dtype = torch.float32,
         video_train_shift: float = 5.0,
@@ -69,6 +70,10 @@ class WSALarge(torch.nn.Module):
         # Keep trainer compatibility: optimizer and freeze logic use `model.dit`.
         self.dit = self.mot
 
+        if rgb_history_frames < 0 or rgb_history_frames % 4:
+            raise ValueError("rgb_history_frames must be a nonnegative multiple of 4.")
+        self.rgb_history_frames = rgb_history_frames
+        self.num_observed_latent_frames = 1 + rgb_history_frames // 4
         self.vae = vae
         self.text_encoder = text_encoder
         self.tokenizer = tokenizer
@@ -145,6 +150,7 @@ class WSALarge(torch.nn.Module):
         tokenizer_max_len: int = 512,
         load_text_encoder: bool = True,
         proprio_dim: Optional[int] = None,
+        rgb_history_frames: int = 0,
         redirect_common_files: bool = True,
         video_dit_config: dict[str, Any] | None = None,
         action_dit_config: dict[str, Any] | None = None,
@@ -237,6 +243,7 @@ class WSALarge(torch.nn.Module):
             tokenizer=components.tokenizer,
             text_dim=int(video_dit_config["text_dim"]),
             proprio_dim=proprio_dim,
+            rgb_history_frames=rgb_history_frames,
             device=device,
             torch_dtype=torch_dtype,
             video_train_shift=video_train_shift,
@@ -337,19 +344,24 @@ class WSALarge(torch.nn.Module):
         )
         return z
 
-    @torch.no_grad()
-    def _encode_input_image_latents_tensor(self, input_image: torch.Tensor, tiled=False, tile_size=(30, 52), tile_stride=(15, 26)):
+    def _prepare_observed_video(self, input_image: torch.Tensor) -> torch.Tensor:
         if input_image.ndim == 3:
             input_image = input_image.unsqueeze(0)
-        if input_image.ndim != 4 or input_image.shape[0] != 1 or input_image.shape[1] != 3:
-            raise ValueError(
-                f"`input_image` must have shape [1,3,H,W] or [3,H,W], got {tuple(input_image.shape)}"
-            )
-        image = input_image.to(device=self.device)[0].unsqueeze(1)
-        z = self.vae.encode([image], device=self.device, tiled=tiled, tile_size=tile_size, tile_stride=tile_stride)
-        if isinstance(z, list):
-            z = z[0].unsqueeze(0)
-        return z
+        if input_image.ndim == 4:
+            input_image = input_image.unsqueeze(2)
+        expected_frames = self.rgb_history_frames + 1
+        if (input_image.ndim != 5 or input_image.shape[0] != 1
+                or input_image.shape[1] != 3 or input_image.shape[2] != expected_frames):
+            raise ValueError(f"`input_image` must be [1,3,{expected_frames},H,W], got {tuple(input_image.shape)}")
+        return input_image
+
+    @torch.no_grad()
+    def _encode_input_image_latents_tensor(self, input_image: torch.Tensor, tiled=False, tile_size=(30, 52), tile_stride=(15, 26)):
+        input_image = self._prepare_observed_video(input_image)
+        return self._encode_video_latents(
+            input_image.to(device=self.device, dtype=self.torch_dtype), tiled=tiled,
+            tile_size=tile_size, tile_stride=tile_stride,
+        )
 
     def _decode_latents(self, latents, tiled=False, tile_size=(30, 52), tile_stride=(15, 26)):
         video_tensor = self.vae.decode(latents, device=self.device, tiled=tiled, tile_size=tile_size, tile_stride=tile_stride)
@@ -392,9 +404,10 @@ class WSALarge(torch.nn.Module):
         if action.ndim != 3:
             raise ValueError(f"`sample['action']` must be 3D [B, T, a_dim], got shape {tuple(action.shape)}")
         action_horizon = int(action.shape[1])
-        if action_horizon % (num_frames - 1) != 0:
+        future_frames = num_frames - self.rgb_history_frames - 1
+        if future_frames <= 0 or action_horizon % future_frames != 0:
             raise ValueError(
-                f"`sample['action']` temporal dimension must be divisible by video transitions ({num_frames - 1}), got {action_horizon}"
+                f"`sample['action']` temporal dimension must be divisible by future video transitions ({future_frames}), got {action_horizon}"
             )
 
         action_is_pad = sample.get("action_is_pad", None)
@@ -471,7 +484,8 @@ class WSALarge(torch.nn.Module):
         first_frame_latents = None
         fuse_flag = False
         if getattr(self.video_expert, "fuse_vae_embedding_in_latents", False):
-            first_frame_latents = input_latents[:, :, 0:1]
+            # The clean observed prefix includes history and the current frame.
+            first_frame_latents = input_latents[:, :, :self.num_observed_latent_frames]
             fuse_flag = True
 
         if context.ndim != 3 or context_mask.ndim != 2:
@@ -711,7 +725,8 @@ class WSALarge(torch.nn.Module):
         future_3d_start = video_seq_len
         future_3d_end = future_3d_start + future_3d_seq_len
         action_start = future_3d_end
-        first_frame_tokens = min(video_tokens_per_frame, video_seq_len)
+        first_frame_tokens = min(self.num_observed_latent_frames * video_tokens_per_frame, video_seq_len)
+        mask[:first_frame_tokens, :first_frame_tokens] = True
         if video_seq_len > first_frame_tokens:
             mask[:first_frame_tokens, first_frame_tokens:video_seq_len] = False
             mask[first_frame_tokens:video_seq_len, :video_seq_len] = True
@@ -771,7 +786,8 @@ class WSALarge(torch.nn.Module):
         if include_initial_video_step:
             video_is_pad = torch.cat([image_is_pad[:, :1], latent_tail_is_pad], dim=1)
         else:
-            video_is_pad = latent_tail_is_pad
+            video_is_pad = torch.cat([image_is_pad[:, :1], latent_tail_is_pad], dim=1)
+            video_is_pad = video_is_pad[:, self.num_observed_latent_frames:]
 
         if video_is_pad.shape[1] != video_loss_token.shape[1]:
             raise ValueError(
@@ -987,7 +1003,7 @@ class WSALarge(torch.nn.Module):
         target_video = self.train_video_scheduler.training_target(input_latents, noise_video, timestep_video)
 
         if inputs["first_frame_latents"] is not None:
-            latents[:, :, 0:1] = inputs["first_frame_latents"]
+            latents[:, :, :self.num_observed_latent_frames] = inputs["first_frame_latents"]
 
         noise_action = torch.randn_like(action)
         timestep_action = self.train_action_scheduler.sample_training_t(
@@ -1005,6 +1021,7 @@ class WSALarge(torch.nn.Module):
             context_mask=context_mask,
             action=action,
             fuse_vae_embedding_in_latents=inputs["fuse_vae_embedding_in_latents"],
+            num_observed_latent_frames=self.num_observed_latent_frames,
         )
 
         action_pre = self.action_expert.pre_dit(
@@ -1092,8 +1109,8 @@ class WSALarge(torch.nn.Module):
 
         include_initial_video_step = inputs["first_frame_latents"] is None
         if inputs["first_frame_latents"] is not None:
-            pred_video = pred_video[:, :, 1:]
-            target_video = target_video[:, :, 1:]
+            pred_video = pred_video[:, :, self.num_observed_latent_frames:]
+            target_video = target_video[:, :, self.num_observed_latent_frames:]
 
         loss_video_per_sample = self._compute_video_loss_per_sample(
             pred_video=pred_video,
@@ -1218,6 +1235,7 @@ class WSALarge(torch.nn.Module):
             context_mask=context_mask,
             action=gt_action,
             fuse_vae_embedding_in_latents=fuse_vae_embedding_in_latents,
+            num_observed_latent_frames=self.num_observed_latent_frames,
         )
         action_pre = self.action_expert.pre_dit(
             action_tokens=latents_action,
@@ -1305,6 +1323,7 @@ class WSALarge(torch.nn.Module):
             context_mask=context_mask,
             action=None,
             fuse_vae_embedding_in_latents=fuse_vae_embedding_in_latents,
+            num_observed_latent_frames=self.num_observed_latent_frames,
         )
         action_pre = self.action_expert.pre_dit(
             action_tokens=latents_action,
@@ -1409,13 +1428,8 @@ class WSALarge(torch.nn.Module):
                 proprio=proprio.clone() if proprio is not None else None,
             )["action"]
         
-        if input_image.ndim == 3:
-            input_image = input_image.unsqueeze(0)
-        if input_image.ndim != 4 or input_image.shape[0] != 1 or input_image.shape[1] != 3:
-            raise ValueError(
-                f"`input_image` must have shape [1,3,H,W] or [3,H,W], got {tuple(input_image.shape)}"
-            )
-        _, _, height, width = input_image.shape
+        input_image = self._prepare_observed_video(input_image)
+        height, width = input_image.shape[-2:]
         checked_h, checked_w, checked_t = self._check_resize_height_width(height, width, num_video_frames)
         if (checked_h, checked_w) != (height, width):
             raise ValueError(
@@ -1447,7 +1461,7 @@ class WSALarge(torch.nn.Module):
                 raise ValueError(f"`proprio` last dim must be {self.proprio_dim}, got {proprio.shape[1]}")
             proprio = proprio.to(device=self.device, dtype=self.torch_dtype)
 
-        latent_t = (num_video_frames - 1) // self.vae.temporal_downsample_factor + 1
+        latent_t = (num_video_frames - 1) // self.vae.temporal_downsample_factor + self.num_observed_latent_frames
         latent_h = height // self.vae.upsampling_factor
         latent_w = width // self.vae.upsampling_factor
 
@@ -1468,7 +1482,7 @@ class WSALarge(torch.nn.Module):
 
         input_image = input_image.to(device=self.device, dtype=self.torch_dtype)
         first_frame_latents = self._encode_input_image_latents_tensor(input_image=input_image, tiled=tiled)
-        latents_video[:, :, 0:1] = first_frame_latents.clone()
+        latents_video[:, :, :self.num_observed_latent_frames] = first_frame_latents.clone()
         fuse_flag = bool(getattr(self.video_expert, "fuse_vae_embedding_in_latents", False))
 
         use_prompt = prompt is not None
@@ -1536,7 +1550,7 @@ class WSALarge(torch.nn.Module):
 
             latents_video = self.infer_video_scheduler.step(pred_video, step_delta_video, latents_video)
             latents_action = self.infer_action_scheduler.step(pred_action, step_delta_action, latents_action)
-            latents_video[:, :, 0:1] = first_frame_latents.clone()
+            latents_video[:, :, :self.num_observed_latent_frames] = first_frame_latents.clone()
 
         action_out = latents_action[0].detach().to(device="cpu", dtype=torch.float32)
         if test_action_with_infer_action:
@@ -1570,13 +1584,8 @@ class WSALarge(torch.nn.Module):
     ) -> dict[str, Any]:
         self.eval()
 
-        if input_image.ndim == 3:
-            input_image = input_image.unsqueeze(0)
-        if input_image.ndim != 4 or input_image.shape[0] != 1 or input_image.shape[1] != 3:
-            raise ValueError(
-                f"`input_image` must have shape [1,3,H,W] or [3,H,W], got {tuple(input_image.shape)}"
-            )
-        _, _, height, width = input_image.shape
+        input_image = self._prepare_observed_video(input_image)
+        height, width = input_image.shape[-2:]
         if height % 16 != 0 or width % 16 != 0:
             raise ValueError(
                 f"`input_image` must be resized before infer, expected multiples of 16 but got HxW=({height},{width})"

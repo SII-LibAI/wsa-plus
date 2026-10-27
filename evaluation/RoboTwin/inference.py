@@ -587,6 +587,17 @@ class WSALargeRuntimeAdapter:
         self.train_config = train_config
         self.target_proprio_dim = int(getattr(config, "proprio_dim", 14))
         self.state_normalizer = self._build_state_normalizer()
+        self.rgb_history_frames = int(getattr(config, "rgb_history_frames", 0))
+        self.rgb_history_stride = int(getattr(config, "rgb_history_stride", 4))
+        if self.rgb_history_frames < 0 or self.rgb_history_frames % 4 or self.rgb_history_stride < 1:
+            raise ValueError("Invalid checkpoint RGB history configuration.")
+        dataset_cfg = getattr(train_config, "dataset", None)
+        if self.rgb_history_frames and int(getattr(dataset_cfg, "global_sample_stride", 1)) != 1:
+            raise ValueError("RoboTwin history evaluation requires training global_sample_stride=1.")
+        self.reset()
+
+    def reset(self):
+        self.rgb_history = deque(maxlen=self.rgb_history_frames * self.rgb_history_stride + 1)
 
     @staticmethod
     def _image_to_chw_float(image: np.ndarray) -> torch.Tensor:
@@ -643,15 +654,9 @@ class WSALargeRuntimeAdapter:
             proprio = proprio[: self.target_proprio_dim]
         return proprio.unsqueeze(0)
 
-    def build_inputs(
-        self,
-        *,
-        head_image: np.ndarray,
-        left_wrist_image: np.ndarray,
-        right_wrist_image: np.ndarray,
-        state: torch.Tensor,
-        task: str,
-    ) -> dict[str, object]:
+    def observe_images(
+        self, *, head_image: np.ndarray, left_wrist_image: np.ndarray, right_wrist_image: np.ndarray,
+    ) -> None:
         camera_images = [
             self._image_to_chw_float(head_image),
             self._image_to_chw_float(left_wrist_image),
@@ -673,8 +678,23 @@ class WSALargeRuntimeAdapter:
         )
         input_image = concat_wsa_large_camera_views(video, target_video_size, concat_layout)
         input_image = (input_image - 0.5) / 0.5
+        self.rgb_history.append(input_image.squeeze(0))
+
+    def build_inputs(
+        self, *, head_image: np.ndarray, left_wrist_image: np.ndarray,
+        right_wrist_image: np.ndarray, state: torch.Tensor, task: str,
+    ) -> dict[str, object]:
+        if not self.rgb_history_frames:
+            self.observe_images(head_image=head_image, left_wrist_image=left_wrist_image,
+                                right_wrist_image=right_wrist_image)
+        if not self.rgb_history:
+            raise RuntimeError("Collect the current RGB observation before planning with history.")
+        last = len(self.rgb_history) - 1
+        indices = [max(0, last - i * self.rgb_history_stride)
+                   for i in range(self.rgb_history_frames, -1, -1)]
+        input_video = torch.stack([self.rgb_history[i] for i in indices], dim=1).unsqueeze(0)
         return {
-            "input_image": input_image,
+            "input_image": input_video,
             "proprio": self._normalize_proprio(state),
             "prompt": [build_wsa_large_prompt(task)],
         }
@@ -915,6 +935,8 @@ def infer_once(args: InferenceArgs):
 
         succ = False
         policy.reset()
+        if policy_is_wsa_large:
+            input_transforms.reset()
         action_plan = deque([], maxlen=args.action_horizon_size)
         replay_images = []
         head_color_list = []
@@ -926,7 +948,8 @@ def infer_once(args: InferenceArgs):
         right_gripper_idx = sum(args.robot_type[0:4])-1
 
         while TASK_ENV.take_action_cnt < TASK_ENV.step_lim:
-            need_obs = not (skip_get_obs_within_replan and action_plan)
+            needs_rgb_history = policy_is_wsa_large and input_transforms.rgb_history_frames > 0
+            need_obs = needs_rgb_history or not (skip_get_obs_within_replan and action_plan)
             observation = TASK_ENV.get_obs() if need_obs else None
             img = None
             if observation is not None:
@@ -934,6 +957,12 @@ def infer_once(args: InferenceArgs):
 
                 # Record frames only when RGB is rendered.
                 replay_images.append(img.copy())
+                if needs_rgb_history:
+                    input_transforms.observe_images(
+                        head_image=img,
+                        left_wrist_image=observation["observation"]["left_camera"]["rgb"],
+                        right_wrist_image=observation["observation"]["right_camera"]["rgb"],
+                    )
 
             if not policy_is_wsa_large and len(action_plan) <= image_history_interval:
                 if observation is None or img is None:
