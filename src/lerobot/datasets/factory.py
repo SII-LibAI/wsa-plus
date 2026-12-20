@@ -723,6 +723,19 @@ def make_dataset(cfg: TrainPipelineConfig) -> LeRobotDataset | StreamingLeRobotD
     """
     if isinstance(cfg.dataset, (FastWAMDatasetConfig, WSALargeDatasetConfig)):
         if isinstance(cfg.dataset, WSALargeDatasetConfig):
+            if getattr(cfg.dataset, "robotwin_eef", False):
+                if (cfg.policy.action_dim, cfg.policy.proprio_dim) != (
+                    cfg.dataset.processor_action_output_dim, cfg.dataset.processor_proprio_output_dim
+                ):
+                    raise ValueError("RoboTwin EEF requires a 16D action and proprio policy.")
+                if cfg.policy.action_norm_default_mode != cfg.dataset.processor_norm_default_mode:
+                    raise ValueError("RoboTwin EEF requires matching z-score normalization in dataset and policy.")
+                if cfg.policy.action_norm_use_stepwise != cfg.dataset.processor_use_stepwise_action_norm:
+                    raise ValueError("RoboTwin EEF requires matching dataset and policy stepwise normalization.")
+            # Validate static history settings before batches are moved to CUDA.
+            for name in ("rgb_history_frames", "rgb_history_stride"):
+                if getattr(cfg.dataset, name) != getattr(cfg.policy, name):
+                    raise ValueError(f"Dataset and policy {name} must match.")
             from lerobot.policies.WSA_Large.dataset_wsa_large import (
                 build_wsa_large_dataset,
                 resolve_wsa_large_dataset_dirs,

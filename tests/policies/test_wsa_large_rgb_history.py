@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ast
+import builtins
 import importlib.util
 from collections import deque
 from pathlib import Path
@@ -43,6 +44,54 @@ data = load_definitions(POLICY / "dataset_wsa_large.py",
                         STANDARD_CONCAT_LAYOUT_BY_NUM_CAMERAS={3: "robotwin"})
 runtime = load_definitions(Path("evaluation/RoboTwin/inference.py"), {"WSALargeRuntimeAdapter"},
                            build_wsa_large_prompt=lambda t: t)
+policy_defs = load_definitions(POLICY / "modeling_wsa_large.py", {"WSALargePolicy"},
+                               PreTrainedPolicy=torch.nn.Module, WSALargeConfig=object, WSA_LARGE="WSA_Large")
+
+
+@pytest.mark.parametrize("name", ["rgb_history_frames", "rgb_history_stride"])
+def test_history_configuration_mismatch_fails_before_loading_dataset(name):
+    class DatasetConfig(SimpleNamespace):
+        pass
+
+    factory = load_definitions(Path("src/lerobot/datasets/factory.py"), {"make_dataset"},
+                               WSALargeDatasetConfig=DatasetConfig, FastWAMDatasetConfig=type("FastConfig", (), {}))
+    settings = dict(rgb_history_frames=4, rgb_history_stride=4)
+    cfg = SimpleNamespace(dataset=DatasetConfig(**settings), policy=SimpleNamespace(**settings))
+    setattr(cfg.policy, name, 0 if name == "rgb_history_frames" else 1)
+    with pytest.raises(ValueError, match=name):
+        factory.make_dataset(cfg)
+
+
+def test_matching_history_configuration_passes_before_dataset_import(monkeypatch):
+    class DatasetConfig(SimpleNamespace):
+        pass
+
+    class ReachedDatasetImport(Exception):
+        pass
+
+    factory = load_definitions(Path("src/lerobot/datasets/factory.py"), {"make_dataset"},
+                               WSALargeDatasetConfig=DatasetConfig, FastWAMDatasetConfig=type("FastConfig", (), {}))
+    settings = dict(rgb_history_frames=4, rgb_history_stride=4)
+    cfg = SimpleNamespace(dataset=DatasetConfig(**settings), policy=SimpleNamespace(**settings))
+    original_import = builtins.__import__
+
+    def intercept_import(name, *args, **kwargs):
+        if name == "lerobot.policies.WSA_Large.dataset_wsa_large":
+            raise ReachedDatasetImport
+        return original_import(name, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "__import__", intercept_import)
+    with pytest.raises(ReachedDatasetImport):
+        factory.make_dataset(cfg)
+
+
+def test_cached_training_input_does_not_extract_a_device_scalar():
+    policy = SimpleNamespace(config=SimpleNamespace(rgb_history_frames=4))
+    # A meta tensor has no host-readable value; reading it would require materialization.
+    batch = dict(rgb_history_frames=torch.empty(2, device="meta", dtype=torch.long),
+                 context=torch.zeros(2, 1, 4), context_mask=torch.ones(2, 1))
+    sample = policy_defs.WSALargePolicy._prepare_training_sample(policy, batch)
+    assert sample["context"] is batch["context"]
 
 
 def model(history=4):
@@ -182,6 +231,7 @@ def test_dataset_keeps_eight_future_frames_and_last_3d_target(history):
     assert result["future_3d_images"].eq(32).all()
     assert result["action"].shape == (32, 14)
     assert result["proprio"].shape == (32, 14)
+    assert "rgb_history_frames" not in result
 
 
 def adapter(history=4):

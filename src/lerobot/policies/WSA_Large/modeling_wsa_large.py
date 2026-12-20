@@ -621,9 +621,6 @@ class WSALargePolicy(PreTrainedPolicy):
 
     def _prepare_training_sample(self, batch: dict[str, Any]) -> dict[str, Any]:
         sample = dict(batch)
-        history_frames = sample.get("rgb_history_frames", 0)
-        if not bool(torch.as_tensor(history_frames).eq(self.config.rgb_history_frames).all()):
-            raise ValueError("Dataset and policy rgb_history_frames must match.")
         if "context" in sample and "context_mask" in sample:
             return sample
         prompts = sample.get("prompt")

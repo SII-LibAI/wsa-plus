@@ -1,6 +1,9 @@
 from collections.abc import Mapping
 
+import torch
+
 from lerobot.utils.constants import OBS_STATE, ACTION, OBS_IMAGES, OBS_IMAGE
+from lerobot.utils.robotwin_eef import EEF_ACTION, EEF_DELTA_MASK, EEF_STATE
 from .utils import make_bool_mask
 
 
@@ -20,7 +23,8 @@ MASK_MAPPING = {
     "Genie-1": make_bool_mask(14, -2), 
     "ARX AC One": make_bool_mask(6, -1, 6, -1), 
     # others
-    "aloha": make_bool_mask(6, -1, 6, -1), 
+    "aloha": make_bool_mask(6, -1, 6, -1),
+    "robotwin": torch.tensor(EEF_DELTA_MASK, dtype=torch.bool),
     "panda": make_bool_mask(7, ), 
     "egodex_v": make_bool_mask(2),
     # RoboChallenge
@@ -50,6 +54,7 @@ MASK_MAPPING["libero_franka"] = LIBERO_FRANKA_MASK
 
 
 FEATURE_MAPPING = dict(
+    robotwin={OBS_STATE: [EEF_STATE], ACTION: [EEF_ACTION]},
     a2d={
         OBS_STATE: [
             "observation.states.joint.position", 
@@ -329,6 +334,11 @@ FEATURE_MAPPING["wr_franka"]={
     ],
 }
 IMAGE_MAPPING = dict(
+    robotwin={
+        "observation.images.head_camera": f"{OBS_IMAGES}.image0",
+        "observation.images.left_camera": f"{OBS_IMAGES}.image1",
+        "observation.images.right_camera": f"{OBS_IMAGES}.image2",
+    },
     arx_lift2={
         "images.rgb.head": f"{OBS_IMAGES}.image0", 
         "images.rgb.hand_left": f"{OBS_IMAGES}.image1", 

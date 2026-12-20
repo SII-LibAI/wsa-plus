@@ -39,7 +39,8 @@
 |---|---|
 | `src/lerobot/policies/WSA_Large/configuration_wsa_large.py` | dataset/policy 新增 `rgb_history_frames`、`rgb_history_stride`，并校验历史帧数为非负 4 的倍数、间隔为正数；字段写入 checkpoint 配置。 |
 | `src/lerobot/policies/WSA_Large/dataset_wsa_large.py` | 仅给 RGB 增加负时间偏移；保留状态/动作窗口与归一化；正确采样 13 帧并保留 padding mask；Future3D 默认仍用 `t+32`。 |
-| `src/lerobot/policies/WSA_Large/modeling_wsa_large.py` | 将历史配置传入模型；推理接收完整观测窗口；检查训练数据与模型的历史配置一致。 |
+| `src/lerobot/policies/WSA_Large/modeling_wsa_large.py` | 将历史配置传入模型；推理接收完整观测窗口。 |
+| `src/lerobot/datasets/factory.py` | 创建数据集时检查 dataset/policy 的历史长度和间隔一致，避免每个 batch 校验产生 GPU 标量同步。 |
 | `src/lerobot/policies/WSA_Large/core/models/wan22/wsa_large.py` | 固定整个干净观测 latent 前缀；从 RGB 损失中排除全部观测；扩展动作和 Future3D 读取的观测范围，并阻止观测读取未来目标；适配 action-only 和 joint 推理。 |
 | `src/lerobot/policies/WSA_Large/core/models/wan22/wan_video_dit.py` | 全部观测 token 使用零噪声时间，而非只将第一个 latent 时间片设为零。 |
 | `launch/wsa_large_finetune_robotwin.sh` | 默认启用 `RGB_HISTORY_FRAMES=4`、`RGB_HISTORY_STRIDE=4`，同时传给 dataset 与 policy。 |
@@ -60,8 +61,8 @@ episode 开始时不足的历史重复本 episode 首帧，沿用 LeRobot 的边
 cd /path/to/WSA
 export PYTHONPATH="$PWD/src${PYTHONPATH:+:$PYTHONPATH}"
 
-# 必须指向只包含 Clean demonstrations 的根目录。
-export ROBOTWIN_ROOT=/data/RoboTwin-Clean-LeRobot-v3
+# 可以指向同时包含 Clean / Random 数据的根目录，launcher 仅选择 Clean。
+export ROBOTWIN_ROOT=/data/RoboTwin-LeRobot-v30
 export POLICY_INIT_PATH=/models/WSA-Large
 export NORMALIZATION_STATS_PATH="$PWD/outputs/robotwin_clean_history/aloha/abs/stats.json"
 export TEXT_EMBED_CACHE_DIR="$PWD/outputs/WSA_Large/text_embeds/robotwin_clean"
@@ -77,7 +78,7 @@ observation.state
 action
 ```
 
-launcher 会递归使用发现的数据集，不会自动从一个 Clean/Random 混合根目录中筛出 Clean。无须把原数据重新打包成 13 帧样本，历史窗口在读取时构造。
+launcher 只扫描 `aloha-agilex_clean_*` 目录下的 `meta/info.json`，自动排除 `aloha-agilex_randomized_*`。`outputs/repo_ids.txt` 是混合数据清单，可按下面命令生成仅含 Clean 的统计/文本缓存清单；训练仍通过 `ROBOTWIN_ROOT` 扫描实际目录。无须把原数据重新打包成 13 帧样本，历史窗口在读取时构造。
 
 `POLICY_INIT_PATH` 应包含完整预训练策略的 `config.json` 和 `model.safetensors`。同时准备原项目需要的 Wan2.2 VAE、Wan 文本编码器/分词器资产以及 DA3 teacher；训练仍启用原 Future3D 损失。完整策略初始化时设 `SKIP_DIT_LOAD_FROM_PRETRAIN=true`，无需另外生成 ActionDiT/Future3D expert 初始化文件。训练 launcher 默认开启 HF 离线模式，所以先准备好模型缓存；需要在线下载时自行设 `HF_HUB_OFFLINE=0 TRANSFORMERS_OFFLINE=0` 并按原项目资产下载流程准备。
 
@@ -86,10 +87,8 @@ launcher 会递归使用发现的数据集，不会自动从一个 Clean/Random 
 ```bash
 mkdir -p outputs/robotwin_clean_history
 
-python tools/discover_robotwin_repos.py \
-  --robotwin-root "$ROBOTWIN_ROOT" \
-  --output-file outputs/robotwin_clean_history/repo_ids.txt \
-  --require-three-cameras true
+grep -E '/aloha-agilex_clean_[0-9]+/?$' outputs/repo_ids.txt \
+  > outputs/robotwin_clean_history/repo_ids.txt
 
 python tools/compute_norm_stats_multi.py \
   --repo_id_file outputs/robotwin_clean_history/repo_ids.txt \
@@ -195,3 +194,11 @@ python -m pytest tests/policies/test_wsa_large_rgb_history.py -q
 测试覆盖 RGB 独立的历史时间戳、action/proprio 时间起点、8 帧未来与最后一帧 Future3D 目标、历史/未来注意力隔离、训练/推理观测掩码一致、零噪声观测前缀、视频损失与 padding、反向传播、32 步动作推理、联合视频解码和 episode 缓存重置。另以真实 Wan2.2 VAE 结构的窄随机权重验证 13→4 latent、5→2 latent 和因果前缀一致。
 
 本地没有服务器的 Clean 数据和完整 GPU 权重，未进行完整 6B CUDA 后训练或 RoboTwin 仿真成功率测试；需先执行上面的服务器 smoke 命令。修改针对本次工作区版本，若服务器代码有额外改动，请先检查补丁冲突后再合并。
+
+## 7. 性能复查与修正
+
+历史版本最初在每个 batch 中附带整数 `rgb_history_frames`，并在 policy forward 前用张量比较和 Python `bool` 校验。Accelerate 搬运 batch 后该整数会成为 CUDA 张量，读取布尔结果会强制主机等待设备。现已移除 batch 中这项静态元数据，将历史长度和间隔的一致性检查移至 `make_dataset()`，在创建数据集时完成。
+
+历史输入本身仍有计算开销：视频由 9 帧变为 13 帧，VAE latent 时间片由 3 变为 4，视频 token 由 360 变为 480。默认 Future3D 432 token、动作 32 token 时，MoT 总序列由 824 变为 944，其注意力矩阵元素数增加约 31.2%；这只是规模变化，不是实测耗时预测。视频读取范围也由 `t...t+32` 扩展至 `t-16...t+32`，可能增加视频解码开销。
+
+本次历史改动没有增加模型参数、DDP collective 或每步梯度同步字节数。额外的观测前缀也没有单独再运行一次训练 VAE 编码；训练仍对完整视频编码一次。若 2 卡和 8 卡都启用相同历史配置，仍需服务器 profiling 才能判断其 1.7s/6s 步耗时差异来自计算、通信还是等待较慢 rank。现有 DA3 的 `perf_counter` 计时没有 CUDA 同步，只能参考，不能直接当作准确 GPU 阶段耗时。

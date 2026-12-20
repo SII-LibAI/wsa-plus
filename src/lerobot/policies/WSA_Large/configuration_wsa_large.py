@@ -13,6 +13,7 @@ from lerobot.optim.schedulers import WSALargeNativeSchedulerConfig
 from lerobot.policies.WSA_Base.da3_teacher import resolve_da3_backbone_defaults
 from lerobot.policies.names import WSA_LARGE
 from lerobot.utils.constants import ACTION, OBS_STATE
+from lerobot.utils.robotwin_eef import EEF_DELTA_MASK, EEF_DIM, eef_shape_meta
 
 
 FUTURE_3D_QUERY_MODES = ("query_token", "noised_query_token", "slot_noise")
@@ -169,6 +170,7 @@ class WSALargeDatasetConfig(DatasetConfig):
         default_factory=lambda: {"default": [True, True, True, True, True, True, False]}
     )
     pretrain_multi_embodiment: bool = False
+    robotwin_eef: bool = False
 
     text_embedding_cache_dir: str | None = None
     text_embedding_cache_max_entries: int = 0
@@ -210,10 +212,22 @@ class WSALargeDatasetConfig(DatasetConfig):
         self.text_embedding_cache_max_entries = int(self.text_embedding_cache_max_entries)
         if self.text_embedding_cache_max_entries < 0:
             raise ValueError("text_embedding_cache_max_entries must be non-negative.")
+        if self.robotwin_eef:
+            if self.pretrain_multi_embodiment:
+                raise ValueError("robotwin_eef requires the shared RoboTwin data schema.")
+            self.action_keys = ["endpose"]
+            self.state_keys = ["endpose"]
+            self.action_raw_shapes = [EEF_DIM]
+            self.action_shapes = [EEF_DIM]
+            self.state_raw_shapes = [EEF_DIM]
+            self.state_shapes = [EEF_DIM]
+            self.processor_action_output_dim = self.processor_proprio_output_dim = EEF_DIM
+            self.processor_delta_action_dim_mask = {"endpose": list(EEF_DELTA_MASK)}
+            self.processor_norm_default_mode = "z-score"
 
     @property
     def shape_meta(self) -> dict[str, Any]:
-        return {
+        metadata = {
             "images": [
                 {
                     "key": key,
@@ -245,6 +259,9 @@ class WSALargeDatasetConfig(DatasetConfig):
                 )
             ],
         }
+        if self.robotwin_eef:
+            metadata.update(eef_shape_meta())
+        return metadata
 
 
 @PreTrainedConfig.register_subclass(WSA_LARGE)

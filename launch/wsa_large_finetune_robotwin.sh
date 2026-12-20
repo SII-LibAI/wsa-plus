@@ -44,13 +44,13 @@ case "${WSA_LARGE_VARIANT}" in
     ;;
 esac
 
-WAN_MODEL_ID="${WAN_MODEL_ID:-Wan-AI/Wan2.2-TI2V-5B}"
-WAN_TOKENIZER_MODEL_ID="${WAN_TOKENIZER_MODEL_ID:-Wan-AI/Wan2.1-T2V-1.3B}"
+WAN_MODEL_ID="${WAN_MODEL_ID:-/inspire/ssd/project/embodied-basic-model/zhangjianing-253108140206/magic_repo/MagicBot-VGA/checkpoints/Wan-AI/Wan2.2-TI2V-5B}"
+WAN_TOKENIZER_MODEL_ID="${WAN_TOKENIZER_MODEL_ID:-/inspire/ssd/project/embodied-basic-model/zhangjianing-253108140206/magic_repo/MagicBot-VGA/checkpoints/Wan-AI/Wan2.1-T2V-1.3B}"
 WSA_LARGE_REDIRECT_COMMON_FILES="${WSA_LARGE_REDIRECT_COMMON_FILES:-true}"
-WSA_LARGE_ASSET_ROOT="${WSA_LARGE_ASSET_ROOT:-${PROJ_ROOT}/checkpoints/wsa_large}"
+WSA_LARGE_ASSET_ROOT="${WSA_LARGE_ASSET_ROOT:-/inspire/ssd/project/embodied-basic-model/zhangjianing-253108140206/magic_repo/MagicBot-VGA/checkpoints/magicbot_r0}"
 ACTION_DIT_PRETRAINED_PATH="${ACTION_DIT_PRETRAINED_PATH:-${WSA_LARGE_ASSET_ROOT}/ActionDiT_linear_interp_Wan22_alphascale_1024hdim.pt}"
 FUTURE_3D_PRETRAINED_PATH="${FUTURE_3D_PRETRAINED_PATH:-${WSA_LARGE_ASSET_ROOT}/Future3DExpert_linear_interp_Wan22_alphascale_768hdim.pt}"
-DEFAULT_POLICY_INIT_PATH="${DEFAULT_POLICY_INIT_PATH:-zaleni/WSA-Large}"
+DEFAULT_POLICY_INIT_PATH="${DEFAULT_POLICY_INIT_PATH:-/inspire/qb-ilm/project/embodied-basic-model/zhangjianing-253108140206/UPLOAD/WSA-Large}"
 POLICY_INIT_PATH="${POLICY_INIT_PATH:-${PRETRAINED_PATH:-${PRETRAINED_MODEL_DIR:-${DEFAULT_POLICY_INIT_PATH}}}}"
 SKIP_DIT_LOAD_FROM_PRETRAIN="${SKIP_DIT_LOAD_FROM_PRETRAIN:-false}"
 NATIVE_WSA_LARGE_CHECKPOINT_PATH="${NATIVE_WSA_LARGE_CHECKPOINT_PATH:-}"
@@ -60,7 +60,37 @@ RESUME_CHECKPOINT_DIR="${RESUME_CHECKPOINT_DIR:-}"
 RESUME_CONFIG_PATH="${RESUME_CONFIG_PATH:-}"
 RESUME_OUTPUT_DIR="${RESUME_OUTPUT_DIR:-}"
 
-ROBOTWIN_ROOT="${ROBOTWIN_ROOT:-/path/to/RoboTwin-LeRobot-v30}"
+ROBOTWIN_CONTROL="${ROBOTWIN_CONTROL:-joint}"
+case "${ROBOTWIN_CONTROL}" in
+  eef)
+    ROBOTWIN_EEF=true
+    ROBOTWIN_ROOT="${ROBOTWIN_ROOT:-/inspire/hdd/global_user/zhangjianing-253108140206/dataset/RoboTwin-LeRobot-v30-eef}"
+    ACTION_TYPE="${ACTION_TYPE:-delta}"
+    ACTION_DIM=16
+    PROPRIO_DIM=16
+    RGB_HISTORY_FRAMES="${RGB_HISTORY_FRAMES:-0}"
+    IMAGE_KEYS="${IMAGE_KEYS:-[\"head_camera\",\"left_camera\",\"right_camera\"]}"
+    FUTURE_3D_VIEW_ATTENTION_LAYOUT="${FUTURE_3D_VIEW_ATTENTION_LAYOUT:-full}"
+    SKIP_DIT_LOAD_FROM_PRETRAIN=true
+    NORMALIZATION_STATS_PATH="${NORMALIZATION_STATS_PATH:-${DATASET_EXTERNAL_STATS_PATH:-/inspire/hdd/global_user/zhangjianing-253108140206/stats/robotwin/clean-h${ACTION_HORIZON:-32}-${ACTION_TYPE}/stats.json}}"
+    if [[ "${RESUME}" != "true" ]]; then
+      python -c 'import json, sys
+from pathlib import Path
+directory = Path(sys.argv[1])
+config = directory / "config.json"
+if not config.is_file():
+    raise SystemExit("Set POLICY_INIT_PATH to the converted WSA-Large EEF16 checkpoint directory.")
+policy = json.loads(config.read_text(encoding="utf-8"))
+if (policy.get("action_dim"), policy.get("proprio_dim")) != (16, 16):
+    raise SystemExit(f"POLICY_INIT_PATH must have 16D action and proprio: {directory}")
+' "${POLICY_INIT_PATH}"
+    fi
+    ;;
+  joint) ROBOTWIN_EEF=false ;;
+  *) echo "ROBOTWIN_CONTROL must be joint or eef." >&2; exit 1 ;;
+esac
+
+ROBOTWIN_ROOT="${ROBOTWIN_ROOT:-/inspire/ssd/project/embodied-basic-model/zhangjianing-253108140206/DATASET/RoboTwin-LeRobot-v30}"
 ROBOTWIN_REQUIRE_THREE_CAMERAS="${ROBOTWIN_REQUIRE_THREE_CAMERAS:-true}"
 if [[ "${LOAD_TEXT_ENCODER}" == "true" ]]; then
   TEXT_EMBED_CACHE_DIR="${TEXT_EMBED_CACHE_DIR:-}"
@@ -69,7 +99,7 @@ else
 fi
 TEXT_EMBED_CACHE_MAX_ENTRIES="${TEXT_EMBED_CACHE_MAX_ENTRIES:-0}"
 USE_EXTERNAL_STATS="${USE_EXTERNAL_STATS:-true}"
-NORMALIZATION_STATS_PATH="${NORMALIZATION_STATS_PATH:-}"
+NORMALIZATION_STATS_PATH="${NORMALIZATION_STATS_PATH:-/inspire/ssd/project/embodied-basic-model/zhangjianing-253108140206/magic_repo/MagicBot-VGA/norm_stats_32/aloha/abs/stats.json}"
 DATASET_EXTERNAL_STATS_PATH="${DATASET_EXTERNAL_STATS_PATH:-}"
 DATASET_EXTERNAL_STATS_ROOT="${DATASET_EXTERNAL_STATS_ROOT:-norm_stats_32}"
 DATASET_EXTERNAL_STATS_ROBOT_TYPE="${DATASET_EXTERNAL_STATS_ROBOT_TYPE:-aloha}"
@@ -132,7 +162,7 @@ FUTURE_3D_QUERY_NOISE_MIN_SIGMA="${FUTURE_3D_QUERY_NOISE_MIN_SIGMA:-0.0}"
 FUTURE_3D_QUERY_NOISE_MAX_SIGMA="${FUTURE_3D_QUERY_NOISE_MAX_SIGMA:-0.5}"
 FUTURE_3D_QUERY_SIGMA_SOURCE="${FUTURE_3D_QUERY_SIGMA_SOURCE:-constant}"
 FUTURE_3D_SLOT_POS_SCALE="${FUTURE_3D_SLOT_POS_SCALE:-0.5}"
-DA3_MODEL_PATH_OR_NAME="${DA3_MODEL_PATH_OR_NAME:-depth-anything/DA3-LARGE-1.1}"
+DA3_MODEL_PATH_OR_NAME="${DA3_MODEL_PATH_OR_NAME:-/inspire/ssd/project/embodied-basic-model/zhangjianing-253108140206/DATASET/model/DA3-LARGE-1-1}"
 DA3_VARIANT="${DA3_VARIANT:-large}"
 DA3_CODE_ROOT="${DA3_CODE_ROOT:-}"
 DA3_TEACHER_PROCESS_RES="${DA3_TEACHER_PROCESS_RES:-504}"
@@ -198,7 +228,7 @@ else
 fi
 
 ACTION_STATS_PATH="${ACTION_STATS_PATH:-${POLICY_ACTION_STATS_PATH:-}}"
-if [[ -z "${ACTION_STATS_PATH}" && -n "${NORMALIZATION_STATS_PATH}" ]]; then
+if [[ "${ROBOTWIN_EEF}" == "false" && -z "${ACTION_STATS_PATH}" && -n "${NORMALIZATION_STATS_PATH}" ]]; then
   ACTION_STATS_PATH="${NORMALIZATION_STATS_PATH}"
 fi
 
@@ -224,7 +254,8 @@ discover_dataset_dirs() {
     return 0
   fi
 
-  find -L "${root}" -path "*/meta/info.json" 2>/dev/null \
+  # The shared root also contains randomized demonstrations.
+  find -L "${root}" -path "*/aloha-agilex_clean_*/meta/info.json" 2>/dev/null \
     | while read -r info_path; do
         ds_dir="$(dirname "$(dirname "${info_path}")")"
         if [[ ! -d "${ds_dir}/data" && ! -d "${ds_dir}/videos" ]]; then
@@ -235,10 +266,10 @@ discover_dataset_dirs() {
 info = json.load(open(sys.argv[1], encoding="utf-8"))
 image_keys = json.loads(sys.argv[2])
 features = set(info.get("features", {}).keys())
-required = {"observation.state", "action"}
+required = {"observation.state.endpose", "observation.action.endpose"} if sys.argv[3] == "true" else {"observation.state", "action"}
 required.update(f"observation.images.{key}" for key in image_keys)
 raise SystemExit(0 if required.issubset(features) else 1)
-' "${info_path}" "${IMAGE_KEYS}" || continue
+' "${info_path}" "${IMAGE_KEYS}" "${ROBOTWIN_EEF}" || continue
         fi
         echo "${ds_dir}"
       done \
@@ -248,7 +279,7 @@ raise SystemExit(0 if required.issubset(features) else 1)
 mapfile -t DATASET_REPO_IDS < <(discover_dataset_dirs "${ROBOTWIN_ROOT}")
 
 if [[ ${#DATASET_REPO_IDS[@]} -eq 0 ]]; then
-  echo "No valid RoboTwin LeRobot datasets found under ROBOTWIN_ROOT=${ROBOTWIN_ROOT}"
+  echo "No valid RoboTwin Clean LeRobot datasets found under ROBOTWIN_ROOT=${ROBOTWIN_ROOT}"
   if [[ "${ROBOTWIN_REQUIRE_THREE_CAMERAS}" == "true" ]]; then
     echo "The default filter keeps only datasets with IMAGE_KEYS=${IMAGE_KEYS}."
     echo "Set ROBOTWIN_REQUIRE_THREE_CAMERAS=false if you intentionally want to include other layouts."
@@ -341,26 +372,6 @@ if [[ "${RESUME}" == "true" ]]; then
   fi
 fi
 
-if [[ "${LOAD_TEXT_ENCODER}" != "true" && ! -d "${TEXT_EMBED_CACHE_DIR}" ]]; then
-  echo "LOAD_TEXT_ENCODER=false but TEXT_EMBED_CACHE_DIR does not exist: ${TEXT_EMBED_CACHE_DIR}"
-  echo "Generate a RoboTwin repo list first with:"
-  echo "  python tools/discover_robotwin_repos.py --robotwin-root \"${ROBOTWIN_ROOT}\" --output-file outputs/WSA_Large/_repo_id_files/robotwin.txt --require-three-cameras ${ROBOTWIN_REQUIRE_THREE_CAMERAS}"
-  echo "Then precompute text embeddings with:"
-  echo "  python tools/precompute_text_embeds.py --repo-id-file outputs/WSA_Large/_repo_id_files/robotwin.txt --text-embedding-cache-dir \"${TEXT_EMBED_CACHE_DIR}\" --device cuda"
-  echo "Or set LOAD_TEXT_ENCODER=true."
-  exit 1
-fi
-
-if [[ -n "${NORMALIZATION_STATS_PATH}" && ! -f "${NORMALIZATION_STATS_PATH}" ]]; then
-  echo "NORMALIZATION_STATS_PATH does not exist: ${NORMALIZATION_STATS_PATH}"
-  exit 1
-fi
-
-if [[ -n "${ACTION_STATS_PATH}" && ! -f "${ACTION_STATS_PATH}" ]]; then
-  echo "ACTION_STATS_PATH does not exist: ${ACTION_STATS_PATH}"
-  exit 1
-fi
-
 if [[ "${VALIDATE_DATASETS}" == "true" ]]; then
   echo "Validating RoboTwin dataset mappings..."
   for ds_dir in "${DATASET_REPO_IDS[@]}"; do
@@ -368,20 +379,25 @@ if [[ "${VALIDATE_DATASETS}" == "true" ]]; then
     python -c 'import json, sys
 info = json.load(open(sys.argv[1], encoding="utf-8"))
 image_keys = json.loads(sys.argv[3])
-features = set(info.get("features", {}).keys())
-required = {"observation.state", "action"}
+features = info.get("features", {})
+eef = sys.argv[4] == "true"
+required = {"observation.state.endpose", "observation.action.endpose"} if eef else {"observation.state", "action"}
+if eef:
+    for key in required:
+        if features.get(key, {}).get("shape") != [16]:
+            raise SystemExit(f"{sys.argv[2]} requires 16D {key}")
 required.update(f"observation.images.{key}" for key in image_keys)
 print("{} -> robot_type={}, features={}".format(sys.argv[2], info.get("robot_type"), len(features)))
-missing = sorted(required - features)
+missing = sorted(required - features.keys())
 if missing:
     raise SystemExit(f"Missing required WSA_Large RobotWin features for {sys.argv[2]}: {missing}")
-' "${info_path}" "${ds_dir}" "${IMAGE_KEYS}"
+' "${info_path}" "${ds_dir}" "${IMAGE_KEYS}" "${ROBOTWIN_EEF}"
   done
 else
   echo "Skipping per-dataset validation (VALIDATE_DATASETS=${VALIDATE_DATASETS})."
 fi
 
-echo "Discovered ${#DATASET_REPO_IDS[@]} RoboTwin datasets under ${ROBOTWIN_ROOT}"
+echo "Discovered ${#DATASET_REPO_IDS[@]} RoboTwin Clean datasets under ${ROBOTWIN_ROOT}"
 printf '  %s\n' "${DATASET_REPO_IDS[@]}"
 
 BASE_OUTPUT_DIR="${BASE_OUTPUT_DIR:-outputs/${POLICY}}"
@@ -399,6 +415,29 @@ mkdir -p "${REPO_ID_FILE_DIR}"
 REPO_ID_FILE="${REPO_ID_FILE_DIR}/${JOB_NAME}.txt"
 printf '%s\n' "${DATASET_REPO_IDS[@]}" > "${REPO_ID_FILE}"
 
+if [[ -n "${NORMALIZATION_STATS_PATH}" && ! -f "${NORMALIZATION_STATS_PATH}" ]]; then
+  echo "NORMALIZATION_STATS_PATH does not exist: ${NORMALIZATION_STATS_PATH}"
+  if [[ "${ROBOTWIN_EEF}" == "true" ]]; then
+    printf 'Compute RoboTwin EEF statistics with:\n  python tools/compute_norm_stats_multi.py --repo_id_file %q --action_mode %q --chunk_size %q --output_path %q\n' \
+      "${REPO_ID_FILE}" "${ACTION_TYPE}" "${ACTION_HORIZON}" "${NORMALIZATION_STATS_PATH}"
+  fi
+  exit 1
+fi
+
+if [[ -n "${ACTION_STATS_PATH}" && ! -f "${ACTION_STATS_PATH}" ]]; then
+  echo "ACTION_STATS_PATH does not exist: ${ACTION_STATS_PATH}"
+  exit 1
+fi
+
+if [[ "${LOAD_TEXT_ENCODER}" != "true" && ! -d "${TEXT_EMBED_CACHE_DIR}" ]]; then
+  echo "LOAD_TEXT_ENCODER=false but TEXT_EMBED_CACHE_DIR does not exist: ${TEXT_EMBED_CACHE_DIR}"
+  printf 'Precompute text embeddings with:\n  python tools/precompute_text_embeds.py --repo-id-file %q --text-embedding-cache-dir %q --device cuda\n' \
+    "${REPO_ID_FILE}" "${TEXT_EMBED_CACHE_DIR}"
+  echo "Or set LOAD_TEXT_ENCODER=true."
+  exit 1
+fi
+
+
 echo "RESUME=${RESUME}"
 if [[ "${RESUME}" == "true" ]]; then
   echo "RESUME_CHECKPOINT_DIR=${RESUME_CHECKPOINT_DIR}"
@@ -406,7 +445,7 @@ if [[ "${RESUME}" == "true" ]]; then
   echo "RESUME_OUTPUT_DIR=${RESUME_OUTPUT_DIR}"
 fi
 echo "WSA_LARGE_VARIANT=${WSA_LARGE_VARIANT}"
-echo "ACTION_TYPE=${ACTION_TYPE}"
+echo "ROBOTWIN_CONTROL=${ROBOTWIN_CONTROL}, ACTION_TYPE=${ACTION_TYPE}"
 echo "ACTION_DIM=${ACTION_DIM}, PROPRIO_DIM=${PROPRIO_DIM}"
 echo "NORM_DEFAULT_MODE=${NORM_DEFAULT_MODE}"
 echo "USE_EXTERNAL_STATS=${USE_EXTERNAL_STATS}"
@@ -489,6 +528,7 @@ ARGS=(
     --dataset.repo_id="multidata_from_file"
     --dataset.repo_id_file="${REPO_ID_FILE}"
     --dataset.action_mode="${ACTION_TYPE}"
+    --dataset.robotwin_eef="${ROBOTWIN_EEF}"
     --dataset.use_external_stats="${USE_EXTERNAL_STATS}"
     --dataset.image_keys="${IMAGE_KEYS}"
     --dataset.image_raw_shapes="${IMAGE_RAW_SHAPES}"

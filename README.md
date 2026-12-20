@@ -111,6 +111,7 @@ launch/
 src/lerobot/             LeRobot-based training, dataset, and policy code
 third_party/             Git submodules for external projects
 tools/                   support scripts used by training workflows
+wsa_base_api/            Token-authenticated HTTP inference for WSA-Base
 ```
 
 ## Installation
@@ -226,6 +227,7 @@ their corresponding benchmark adapters.
 
 ## Inference
 
+- WSA-Base HTTP API: [deployment and client guide](wsa_base_api/README.md)
 - RoboTwin: [evaluation/RoboTwin/README.md](evaluation/RoboTwin/README.md)
 - LIBERO: [evaluation/Libero/README.md](evaluation/Libero/README.md)
 - Real Piper example:

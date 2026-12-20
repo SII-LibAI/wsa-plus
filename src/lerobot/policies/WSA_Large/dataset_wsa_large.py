@@ -37,6 +37,8 @@ from .core.data.lerobot.utils.normalizer import (
     save_dataset_stats_to_json,
 )
 from .core.utils.logging_config import get_logger
+from lerobot.utils.robotwin_eef import EEF_ACTION, EEF_DIM, EEF_STATE
+
 from .stats_adapter import ensure_wsa_large_stats_format
 from .text_cache import DEFAULT_PROMPT, build_text_embedding_cache_path
 
@@ -486,13 +488,13 @@ class WSALargeBaseLerobotDatasetV3(Dataset):
                 ]
             for meta in self.state_meta:
                 key = meta["key"]
-                meta["lerobot_key"] = f"observation.state.{key}" if key != "default" else "observation.state"
+                meta.setdefault("lerobot_key", f"observation.state.{key}" if key != "default" else "observation.state")
                 delta_timestamps[meta["lerobot_key"]] = [
                     (t * global_sample_stride) / fps for t in range(-past_obs_size, -past_obs_size + obs_size)
                 ]
             for meta in self.action_meta:
                 key = meta["key"]
-                meta["lerobot_key"] = f"action.{key}" if key != "default" else "action"
+                meta.setdefault("lerobot_key", f"action.{key}" if key != "default" else "action")
                 delta_timestamps[meta["lerobot_key"]] = [
                     (t * global_sample_stride) / fps for t in range(-past_action_size, -past_action_size + action_size)
                 ]
@@ -740,7 +742,10 @@ class WSALargeBaseLerobotDatasetV3(Dataset):
                     raise KeyError(
                         f"Feature '{feature_key}' not found in dataset metadata for {dataset_meta.root}."
                     )
-                specs.append(dataset_meta.features[feature_key])
+                spec = dataset_meta.features[feature_key]
+                if feature_key in {EEF_STATE, EEF_ACTION} and list(spec["shape"]) != [EEF_DIM]:
+                    raise ValueError(f"{dataset_meta.root}: {feature_key} must have shape [{EEF_DIM}].")
+                specs.append(spec)
             return specs
 
         def _canonicalize_visual_shape(shape: Any, names: Any) -> list[int]:
@@ -1550,7 +1555,6 @@ class WSALargeRobotVideoDatasetV3(Dataset):
         instruction = DEFAULT_PROMPT.format(task=task)
         data = {
             "video": video,
-            "rgb_history_frames": self.rgb_history_frames,
             "action": action,
             "proprio": proprio,
             "prompt": instruction,

@@ -1,0 +1,20 @@
+{
+  "checkpoint": "/srv/wsa/models/WSA-Base-RoboTwin",
+  "stats_key": "aloha",
+  "action_mode": "delta",
+  "cameras": ["cam_high", "cam_left_wrist", "cam_right_wrist"],
+  "qwen3_vl_path": "/srv/wsa/models/Qwen3-VL-2B-Instruct",
+  "cosmos_path": "/srv/wsa/models/Cosmos-Tokenizer-CI8x8",
+  "state_fields": [
+    "left_joint_1_rad", "left_joint_2_rad", "left_joint_3_rad", "left_joint_4_rad",
+    "left_joint_5_rad", "left_joint_6_rad", "left_gripper",
+    "right_joint_1_rad", "right_joint_2_rad", "right_joint_3_rad", "right_joint_4_rad",
+    "right_joint_5_rad", "right_joint_6_rad", "right_gripper"
+  ],
+  "action_fields": [
+    "left_joint_1_rad", "left_joint_2_rad", "left_joint_3_rad", "left_joint_4_rad",
+    "left_joint_5_rad", "left_joint_6_rad", "left_gripper",
+    "right_joint_1_rad", "right_joint_2_rad", "right_joint_3_rad", "right_joint_4_rad",
+    "right_joint_5_rad", "right_joint_6_rad", "right_gripper"
+  ]
+}

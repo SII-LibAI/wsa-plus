@@ -6,6 +6,7 @@ import numpy as np
 import torch
 
 from lerobot.policies.names import WSA_LARGE, WSA_LARGE_LEGACY_ALIASES
+from lerobot.utils.robotwin_eef import EEF_ACTION, EEF_DIM
 
 from .core.utils.logging_config import get_logger
 
@@ -163,7 +164,13 @@ def ensure_wsa_large_stats_format(
             stats_payload = stats_payload[stats_key]
             break
 
+    is_eef = any(meta.get("lerobot_key") == EEF_ACTION for meta in (shape_meta or {}).get("action", []))
+    if is_eef:
+        stats_payload = stats_payload.get("robotwin", stats_payload)
+
     if _is_wsa_large_stats_payload(stats_payload):
+        if is_eef:
+            _validate_eef_stats(stats_payload)
         return stats_payload
 
     converted = {
@@ -185,4 +192,20 @@ def ensure_wsa_large_stats_format(
     for key in ("num_episodes", "num_transition"):
         if key in stats_payload:
             converted[key] = _clone_stat_value(stats_payload[key])
+    if is_eef:
+        _validate_eef_stats(converted)
     return converted
+
+
+def _validate_eef_stats(stats_payload):
+    for group in ("state", "action"):
+        stats = stats_payload.get(group, {}).get("endpose", {})
+        for field in ("mean", "std"):
+            value = stats.get(f"global_{field}")
+            if value is None:
+                raise ValueError(f"RoboTwin EEF requires {group}/endpose/global_{field} statistics.")
+            value = torch.as_tensor(value)
+            if value.shape != (EEF_DIM,) or not torch.isfinite(value).all():
+                raise ValueError(f"RoboTwin EEF {group} {field} must be a finite {EEF_DIM}D vector.")
+            if field == "std" and (value < 0).any():
+                raise ValueError(f"RoboTwin EEF {group} standard deviations must be nonnegative.")

@@ -45,6 +45,7 @@ from lerobot.transforms.core import (
     compose,
 )
 from lerobot.utils.constants import OBS_IMAGES
+from lerobot.utils.robotwin_eef import EEF_DIM, EEF_GRIPPERS, decode_eef_chunk, eef_shape_meta, read_eef_state
 from lerobot.policies.WSA_Large.core.data.lerobot.utils.normalizer import (
     SingleFieldLinearNormalizer,
     load_dataset_stats_from_json,
@@ -444,7 +445,10 @@ def load_wsa_large_runtime_stats(
     *,
     require_state: bool,
 ) -> tuple[dict[str, Any] | None, Path | None]:
-    shape_meta = wsa_large_shape_meta(config)
+    robotwin_eef = getattr(getattr(train_config, "dataset", None), "robotwin_eef", False)
+    shape_meta = eef_shape_meta() if robotwin_eef else wsa_large_shape_meta(config)
+    if robotwin_eef:
+        require_state = True
     errors: list[str] = []
     for stats_path, source, explicit in _iter_wsa_large_stats_candidates(args, ckpt_dir, train_config):
         if not stats_path.is_file():
@@ -482,7 +486,8 @@ def maybe_load_wsa_large_action_postprocess(
     ckpt_dir: Path,
     train_config: TrainPipelineConfig | None,
 ) -> None:
-    if getattr(policy, "_action_denorm_specs", None):
+    robotwin_eef = getattr(getattr(train_config, "dataset", None), "robotwin_eef", False)
+    if getattr(policy, "_action_denorm_specs", None) and not robotwin_eef:
         return
     stats_payload, stats_path = load_wsa_large_runtime_stats(
         args,
@@ -492,6 +497,8 @@ def maybe_load_wsa_large_action_postprocess(
         require_state=False,
     )
     if stats_payload is None:
+        if robotwin_eef:
+            raise ValueError("RoboTwin EEF evaluation requires the 16D EEF training statistics.")
         logging.warning(
             "WSA_Large action denormalization stats were not loaded. "
             "For pretraining checkpoints, set WSA_LARGE_STATS_PATH or keep train_config.dataset.external_stats_root "
@@ -586,6 +593,9 @@ class WSALargeRuntimeAdapter:
         self.ckpt_dir = ckpt_dir
         self.train_config = train_config
         self.target_proprio_dim = int(getattr(config, "proprio_dim", 14))
+        self.robotwin_eef = getattr(getattr(train_config, "dataset", None), "robotwin_eef", False)
+        if self.robotwin_eef and (self.target_proprio_dim, config.action_dim) != (EEF_DIM, EEF_DIM):
+            raise ValueError("RoboTwin EEF evaluation requires 16D proprio and action.")
         self.state_normalizer = self._build_state_normalizer()
         self.rgb_history_frames = int(getattr(config, "rgb_history_frames", 0))
         self.rgb_history_stride = int(getattr(config, "rgb_history_stride", 4))
@@ -875,6 +885,11 @@ def infer_once(args: InferenceArgs):
     dtype = resolve_dtype(args.dtype, device)
     policy, input_transforms, unnormalize_fn, policy_config = build_policy_and_transforms(args, dtype)
     policy_is_wsa_large = is_wsa_large(policy_config.type)
+    robotwin_eef = policy_is_wsa_large and input_transforms.robotwin_eef
+    if robotwin_eef:
+        task_args.setdefault("data_type", {}).update(endpose=True)
+        eef_action_mode = input_transforms.train_config.dataset.action_mode
+        logging.info("RoboTwin EEF16 evaluation uses %s actions from the saved training config.", eef_action_mode)
     binarize_gripper = resolve_bool_env(args.binarize_gripper, "BINARIZE_GRIPPER")
     skip_get_obs_within_replan = policy_is_wsa_large and resolve_bool_env(
         args.skip_get_obs_within_replan,
@@ -943,9 +958,13 @@ def infer_once(args: InferenceArgs):
         left_wrist_color_list = []
         right_wrist_color_list = []
         image_history_interval = args.image_history_interval
-        action_dim = sum(args.robot_type)
-        left_gripper_idx = sum(args.robot_type[0:2])-1
-        right_gripper_idx = sum(args.robot_type[0:4])-1
+        if robotwin_eef:
+            action_dim = EEF_DIM
+            left_gripper_idx, right_gripper_idx = EEF_GRIPPERS
+        else:
+            action_dim = sum(args.robot_type)
+            left_gripper_idx = sum(args.robot_type[0:2])-1
+            right_gripper_idx = sum(args.robot_type[0:4])-1
 
         while TASK_ENV.take_action_cnt < TASK_ENV.step_lim:
             needs_rgb_history = policy_is_wsa_large and input_transforms.rgb_history_frames > 0
@@ -991,8 +1010,10 @@ def infer_once(args: InferenceArgs):
             if not action_plan:
                 if observation is None:
                     raise RuntimeError("Observation is required when planning a new WSA_Large action chunk.")
-                init_action = torch.as_tensor(observation["joint_action"]["vector"][None]).contiguous().cuda()
-                state = torch.from_numpy(observation["joint_action"]["vector"]).float().cuda()
+                if robotwin_eef:
+                    state = read_eef_state(observation)
+                else:
+                    state = torch.as_tensor(observation["joint_action"]["vector"], dtype=torch.float32, device=device)
                 task = TASK_ENV.get_instruction()
 
                 if policy_is_wsa_large:
@@ -1044,8 +1065,10 @@ def infer_once(args: InferenceArgs):
                     action_pred = action_pred[0, : args.infer_horizon, :action_dim]
                     action_pred = unnormalize_fn({"action": action_pred})["action"]
 
-                if args.action_mode == "delta":
-                    init_action_for_delta = init_action.to(device=action_pred.device, dtype=action_pred.dtype)
+                if robotwin_eef:
+                    action_pred = decode_eef_chunk(action_pred, state, eef_action_mode)
+                elif args.action_mode == "delta":
+                    init_action_for_delta = state.to(action_pred).unsqueeze(0).clone()
                     init_action_for_delta[:, left_gripper_idx] = 0.0
                     init_action_for_delta[:, right_gripper_idx] = 0.0
                     action_pred += init_action_for_delta
@@ -1055,7 +1078,7 @@ def infer_once(args: InferenceArgs):
             if binarize_gripper:
                 action[left_gripper_idx] = 0 if action[left_gripper_idx] < 0.5 else 1
                 action[right_gripper_idx] = 0 if action[right_gripper_idx] < 0.5 else 1
-            TASK_ENV.take_action(action, action_type="qpos")
+            TASK_ENV.take_action(action, action_type="ee" if robotwin_eef else "qpos")
 
             if TASK_ENV.eval_success:
                 succ = True
